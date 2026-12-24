@@ -1,0 +1,84 @@
+# VisionFlow Analytics configuration. Unknown keys are rejected at start-up.
+# Settings marked [hot] can change at runtime, by editing this file or through PATCH /api/config.
+
+source:
+  uri: synthetic            # synthetic | path/to/video.mp4 | 0 | /dev/video0 | rtsp://... | http://...
+  loop: true                # restart video files at the end
+  realtime: true            # play files at their native speed, like a camera would
+  buffer_size: 2            # frames kept between capture and inference; the oldest is dropped
+  max_width: 1280           # larger frames are downscaled on capture
+  reconnect_initial_s: 0.5  # exponential backoff for RTSP / HTTP / webcam sources
+  reconnect_max_s: 30.0
+  open_timeout_s: 8.0
+  read_timeout_s: 5.0
+  synthetic_seed: 7
+
+detector:
+  backend: pytorch          # pytorch | onnx
+  model: models/yolo11n.pt  # yolo11n/s/m or yolov8n/s/m; downloaded on first use
+  onnx_model: models/yolo11n.onnx
+  device: auto              # auto | cpu | cuda
+  half: true                # FP16; only used on CUDA
+  imgsz: 640
+  confidence: 0.35          # [hot] weaker boxes only help to keep existing tracks alive
+  iou: 0.6                  # [hot] NMS overlap
+  agnostic_nms: true        # one object cannot be both a car and a truck
+  max_detections: 200
+  cpu_threads: 0            # 0 = number of physical cores
+  classes: [person, bicycle, car, motorcycle, bus, truck]  # [hot]
+
+tracker:
+  low_threshold: 0.1
+  new_track_margin: 0.1     # a new track needs confidence + this margin
+  match_threshold: 0.8      # maximum association cost (1 - IoU x score)
+  second_match_threshold: 0.5
+  unconfirmed_match_threshold: 0.7
+  lost_buffer_s: 1.0        # how long an occluded object keeps its identity
+  size_smoothing: 0.5       # 1.0 = raw box sizes
+
+analytics:
+  zones_file: configs/zones_sample.yaml  # used until lines or zones are edited
+  state_file: data/zones.yaml            # edits are saved here; delete it to return to zones_file
+  line_margin: 0.008        # hysteresis around a line, as a fraction of the frame height
+  line_cooldown_s: 0.4
+  zone_exit_grace_s: 0.4
+  stale_track_s: 1.5
+  trail_length: 30          # [hot]
+  heatmap:
+    grid_width: 160
+    half_life_s: 20.0       # [hot]
+    sigma: 3.0
+    static_weight: 0.25     # how much motionless objects contribute
+    colormap: TURBO         # [hot] TURBO | INFERNO
+    opacity: 0.45           # [hot]
+  alerts:
+    occupancy_threshold: 5  # [hot] alert when a zone holds more than this many objects
+    dwell_threshold_s: 15.0 # [hot] alert when an object stays longer than this
+    cooldown_s: 10.0
+
+overlays:                   # [hot]
+  boxes: true
+  ids: true
+  trails: true
+  heatmap: true
+  lines: true
+  zones: true
+  hud: true
+
+stream:
+  jpeg_quality: 80          # [hot]
+  max_width: 1280           # [hot]
+  metrics_hz: 5.0
+
+storage:
+  path: data/analytics.db
+  batch_size: 100
+  flush_interval_s: 0.5
+  telemetry_interval_s: 5.0
+  retention_days: 30.0
+
+server:
+  host: 127.0.0.1           # the API has no authentication: do not expose it directly
+  port: 8000
+  allowed_origins: []       # extra browser origins, e.g. https://dash.example.com
+  log_level: info

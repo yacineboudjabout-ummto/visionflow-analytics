@@ -1,0 +1,18 @@
+services:
+  visionflow:
+    build: .
+    image: visionflow-analytics:latest
+    # command: ["--source", "/app/samples/pedestrians.avi"]
+    ports:
+      - "127.0.0.1:8000:8000"   # no authentication: publish it wider only behind a reverse proxy
+    volumes:
+      - visionflow-data:/app/data
+      - ./configs:/app/configs:ro
+      - ./samples:/app/samples:ro
+    # devices:                  # webcam access; also needs group_add: [video]
+    #   - /dev/video0:/dev/video0
+    restart: unless-stopped
+    stop_grace_period: 20s
+
+volumes:
+  visionflow-data:

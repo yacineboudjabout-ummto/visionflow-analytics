@@ -1,0 +1,151 @@
+{
+  "generated_at": "2026-12-24T11:54:29+00:00",
+  "host": {
+    "cpu": "AMD Ryzen 5 5625U with Radeon Graphics",
+    "physical_cores": 6,
+    "ram_gb": 11.0,
+    "os": "Linux-7.0.0-56-generic-x86_64-with-glibc2.43",
+    "python": "3.14.4",
+    "opencv": "5.1.0",
+    "inference_threads": 6,
+    "gpu": null,
+    "torch": "2.16.0+cpu",
+    "ultralytics": "8.4.254",
+    "onnxruntime": "1.32.0"
+  },
+  "model": "yolo11n",
+  "imgsz": 640,
+  "source": "synthetic",
+  "runs": {
+    "pytorch": {
+      "throughput": {
+        "device": "cpu",
+        "resolution": "1280x720",
+        "frames": 300,
+        "fps": 23.4,
+        "mean_objects_per_frame": 10.6,
+        "latency_ms": {
+          "detect": {
+            "p50": 27.03,
+            "p95": 29.82,
+            "p99": 31.23,
+            "mean": 29.89
+          },
+          "track": {
+            "p50": 1.12,
+            "p95": 1.69,
+            "p99": 1.9,
+            "mean": 1.19
+          },
+          "analytics": {
+            "p50": 0.28,
+            "p95": 0.42,
+            "p99": 0.47,
+            "mean": 0.3
+          },
+          "render": {
+            "p50": 8.8,
+            "p95": 9.81,
+            "p99": 10.2,
+            "mean": 8.91
+          },
+          "encode": {
+            "p50": 2.38,
+            "p95": 2.54,
+            "p99": 2.67,
+            "mean": 2.39
+          },
+          "total": {
+            "p50": 39.76,
+            "p95": 43.84,
+            "p99": 45.34,
+            "mean": 42.68
+          }
+        },
+        "cpu_percent_mean": 50.2,
+        "other_cpu_percent_mean": 3.5,
+        "ram_mb_peak": 506.7
+      },
+      "live": {
+        "source_fps": 30.0,
+        "fps": 24.5,
+        "frames_dropped": 67,
+        "seconds": 12.0,
+        "end_to_end_ms": {
+          "p50": 108.18,
+          "p95": 127.61,
+          "p99": 208.19,
+          "mean": 111.78
+        },
+        "cpu_percent_mean": 66.3,
+        "other_cpu_percent_mean": 10.3,
+        "ram_mb_peak": 566.1
+      }
+    },
+    "onnx": {
+      "throughput": {
+        "device": "cpu",
+        "resolution": "1280x720",
+        "frames": 300,
+        "fps": 30.4,
+        "mean_objects_per_frame": 10.6,
+        "latency_ms": {
+          "detect": {
+            "p50": 20.31,
+            "p95": 24.82,
+            "p99": 27.38,
+            "mean": 20.83
+          },
+          "track": {
+            "p50": 1.17,
+            "p95": 1.99,
+            "p99": 2.56,
+            "mean": 1.27
+          },
+          "analytics": {
+            "p50": 0.3,
+            "p95": 0.5,
+            "p99": 0.59,
+            "mean": 0.31
+          },
+          "render": {
+            "p50": 6.94,
+            "p95": 9.13,
+            "p99": 10.55,
+            "mean": 7.19
+          },
+          "encode": {
+            "p50": 3.45,
+            "p95": 3.63,
+            "p99": 3.75,
+            "mean": 3.34
+          },
+          "total": {
+            "p50": 32.2,
+            "p95": 39.36,
+            "p99": 43.8,
+            "mean": 32.94
+          }
+        },
+        "cpu_percent_mean": 67.9,
+        "other_cpu_percent_mean": 5.0,
+        "ram_mb_peak": 260.5
+      },
+      "live": {
+        "source_fps": 30.0,
+        "fps": 29.9,
+        "frames_dropped": 1,
+        "seconds": 12.0,
+        "end_to_end_ms": {
+          "p50": 33.16,
+          "p95": 57.67,
+          "p99": 114.47,
+          "mean": 37.44
+        },
+        "cpu_percent_mean": 68.0,
+        "other_cpu_percent_mean": 3.1,
+        "ram_mb_peak": 308.4
+      }
+    }
+  }
+}

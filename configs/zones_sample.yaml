@@ -1,0 +1,24 @@
+# Default counting lines and zones, laid out for the synthetic street.
+# Coordinates are fractions of the frame: [0, 0] is the top-left corner, [1, 1] the bottom-right one.
+
+lines:
+  # IN is a crossing towards the right-hand side when looking from start to end.
+  - id: road
+    name: Road
+    start: [0.62, 0.99]
+    end: [0.62, 0.57]
+  - id: walkway
+    name: Walkway
+    start: [0.27, 0.53]
+    end: [0.27, 0.36]
+
+zones:
+  - id: plaza
+    name: Plaza
+    polygon: [[0.40, 0.37], [0.68, 0.37], [0.70, 0.53], [0.38, 0.53]]
+    max_occupancy: 4
+    max_dwell_s: 12.0
+  - id: junction
+    name: Junction
+    polygon: [[0.08, 0.60], [0.50, 0.60], [0.50, 0.97], [0.08, 0.97]]
+    max_occupancy: 3

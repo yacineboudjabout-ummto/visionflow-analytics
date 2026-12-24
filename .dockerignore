@@ -1,0 +1,8 @@
+*
+!src
+!configs
+!scripts/export_onnx.py
+!pyproject.toml
+!README.md
+**/__pycache__
+**/*.egg-info
