@@ -34,7 +34,7 @@ visionflow = "visionflow.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"visionflow.api" = ["static/*"]
+"visionflow.api" = ["static/*", "static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -8,6 +8,7 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import urlsplit
@@ -30,13 +31,16 @@ from visionflow.config import (
 )
 from visionflow.detection.base import create_detector
 from visionflow.ingestion.capture import SourceError
+from visionflow.palette import CLASS_STYLES
 from visionflow.pipeline.broadcast import Broadcaster
+from visionflow.pipeline.live import pack
 from visionflow.pipeline.runner import DetectorFactory, PipelineRunner
 
 logger = logging.getLogger(__name__)
 
 _STATIC = Path(__file__).parent / "static"
 _CONFIG_POLL_S = 1.0
+_STRIP_INTERVAL_S = 0.08
 T = TypeVar("T", str, bytes)
 
 
@@ -79,7 +83,9 @@ def create_app(store: ConfigStore, detector_factory: DetectorFactory = create_de
         runner = await asyncio.to_thread(PipelineRunner, store, detector_factory)
         app.state.runner = runner
         loop = asyncio.get_running_loop()
-        runner.frames.bind(loop)
+        for channel in (runner.frames, runner.live, runner.heatmaps):
+            channel.bind(loop)
+        runner.strip_ticks.bind(loop)
         telemetry.bind(loop)
         runner.start()
         task = asyncio.create_task(_telemetry_loop(runner, telemetry))
@@ -133,6 +139,11 @@ def create_app(store: ConfigStore, detector_factory: DetectorFactory = create_de
             raise HTTPException(422, _describe(exc.errors())) from exc
         return {"runtime": store.runtime()}
 
+    @app.get("/api/classes")
+    def classes() -> list[dict[str, str]]:
+        """The object classes, in display order, with their names and colours."""
+        return [asdict(style) for style in CLASS_STYLES]
+
     # -- geometry --------------------------------------------------------------------------
 
     def persist(runner: PipelineRunner) -> None:
@@ -166,6 +177,25 @@ def create_app(store: ConfigStore, detector_factory: DetectorFactory = create_de
         except KeyError as exc:
             raise HTTPException(404, f"no line with id '{line_id}'") from exc
         persist(runner)
+
+    @app.get("/api/lines/{line_id}/strip")
+    def line_strip(line_id: str) -> dict[str, Any]:
+        """The passage strip recorded so far: which chunks exist, and the crossings marked on it."""
+        runner = pipeline()
+        history = runner.strips.history(line_id)
+        if history is None:
+            if all(line.id != line_id for line in runner.engine.geometry.lines):
+                raise HTTPException(404, f"no line with id '{line_id}'")
+            raise HTTPException(409, "this line has no passage strip yet: no frame has been processed")
+        return history
+
+    @app.get("/api/lines/{line_id}/strip/{chunk}", response_class=Response)
+    def line_strip_chunk(line_id: str, chunk: int, rev: int) -> Response:
+        data = pipeline().strips.chunk(line_id, rev, chunk)
+        if data is None:
+            raise HTTPException(404, "this part of the strip is no longer kept")
+        # The strip lives in memory only, so it must not end up in the browser's disk cache either.
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.get("/api/zones")
     def list_zones() -> list[dict[str, Any]]:
@@ -249,20 +279,14 @@ def create_app(store: ConfigStore, detector_factory: DetectorFactory = create_de
 
     # -- streams ---------------------------------------------------------------------------
 
-    async def stream(ws: WebSocket, channel: Broadcaster[T], send: Callable[[T], Awaitable[None]]) -> None:
+    async def serve(ws: WebSocket, pump: Callable[[], Awaitable[None]]) -> None:
+        """Accept one of our own pages and run ``pump`` until either side goes away."""
         if not _origin_allowed(
             ws.headers.get("origin"), ws.headers.get("host"), store.current.server.allowed_origins
         ):
             await ws.close(code=1008)
             return
         await ws.accept()
-
-        async def pump() -> None:
-            with channel.subscribe() as subscription:
-                while True:
-                    # send() waits while the client's socket buffer is full; newer frames then replace
-                    # the one in the mailbox instead of queueing behind it.
-                    await send(await subscription.get())
 
         async def watch() -> None:
             while (await ws.receive())["type"] != "websocket.disconnect":
@@ -281,6 +305,44 @@ def create_app(store: ConfigStore, detector_factory: DetectorFactory = create_de
 
             group.start_soon(until_done, pump)
             group.start_soon(until_done, watch)
+
+    async def stream(ws: WebSocket, channel: Broadcaster[T], send: Callable[[T], Awaitable[None]]) -> None:
+        async def pump() -> None:
+            with channel.subscribe() as subscription:
+                while True:
+                    # send() waits while the client's socket buffer is full; newer frames then replace
+                    # the one in the mailbox instead of queueing behind it.
+                    await send(await subscription.get())
+
+        await serve(ws, pump)
+
+    @app.websocket("/ws/live")
+    async def ws_live(ws: WebSocket) -> None:
+        await stream(ws, pipeline().live, ws.send_bytes)
+
+    @app.websocket("/ws/heatmap")
+    async def ws_heatmap(ws: WebSocket) -> None:
+        await stream(ws, pipeline().heatmaps, ws.send_bytes)
+
+    @app.websocket("/ws/strip")
+    async def ws_strip(ws: WebSocket, line: str, after: int = -1) -> None:
+        runner = pipeline()
+
+        async def pump() -> None:
+            # Columns must not be lost the way whole frames may be. The mailbox only says that there is
+            # something new; what to send is worked out from the last column this viewer received.
+            last = after
+            with runner.strip_ticks.subscribe() as ticks:
+                while True:
+                    await ticks.get()
+                    tail = runner.strips.tail(line, last)
+                    if tail is None:
+                        continue
+                    await ws.send_bytes(pack(tail.info, tail.pixels[:, :, ::-1].tobytes()))
+                    last = tail.first + tail.info["count"] - 1
+                    await asyncio.sleep(_STRIP_INTERVAL_S)
+
+        await serve(ws, pump)
 
     @app.websocket("/ws/video")
     async def ws_video(ws: WebSocket) -> None:

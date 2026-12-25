@@ -21,8 +21,10 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
 import cv2
+import numpy as np
 
 from visionflow.analytics.engine import AnalyticsEngine, FrameEvents
+from visionflow.analytics.strip import StripRecorder
 from visionflow.config import AppConfig, ConfigStore, DetectorConfig, load_geometry, mask_credentials
 from visionflow.detection.base import BaseDetector, DetectorError, create_detector
 from visionflow.ingestion.capture import (
@@ -34,6 +36,7 @@ from visionflow.ingestion.capture import (
     webcam_index,
 )
 from visionflow.pipeline.broadcast import Broadcaster
+from visionflow.pipeline.live import live_header, pack
 from visionflow.pipeline.metrics import PipelineMetrics, SystemMonitor
 from visionflow.rendering.annotator import Annotator, Hud
 from visionflow.storage.database import AnalyticsStore
@@ -48,6 +51,7 @@ DetectorFactory = Callable[[DetectorConfig], BaseDetector]
 
 _MAX_CONSECUTIVE_FAILURES = 30
 _ALERT_HIGHLIGHT_NS = 3 * NS_PER_S
+_HEATMAP_INTERVAL_NS = NS_PER_S // 4
 
 
 def detect_objects(detector: BaseDetector, frame: Frame, config: AppConfig) -> list[Detection]:
@@ -79,10 +83,14 @@ class PipelineRunner:
     ) -> None:
         config = store.current
         self.store = store
-        self.frames: Broadcaster[bytes] = Broadcaster()
+        self.frames: Broadcaster[bytes] = Broadcaster()  # annotated JPEGs, for /ws/video
+        self.live: Broadcaster[bytes] = Broadcaster()  # clean frames with their data, for the dashboard
+        self.heatmaps: Broadcaster[bytes] = Broadcaster()
+        self.strip_ticks: Broadcaster[int] = Broadcaster()  # "there are new columns"
         self.metrics = PipelineMetrics()
         self.system = SystemMonitor()
         self.engine = AnalyticsEngine(config.analytics, load_geometry(config.analytics))
+        self.strips = StripRecorder()
         self.database = AnalyticsStore(config.storage)
         self._detector_factory = detector_factory
         self._detector: BaseDetector | None = None
@@ -99,6 +107,7 @@ class PipelineRunner:
         self._recent: deque[dict[str, Any]] = deque(maxlen=50)
         self._event_ids = itertools.count(1)
         self._alerting: dict[str, int] = {}
+        self._last_heatmap_ns = 0
         self._started_at = time.monotonic()
         self._last_telemetry_save = time.monotonic()
         self.status: PipelineStatus = "starting"
@@ -201,20 +210,57 @@ class PipelineRunner:
             height, width = packet.frame.shape[:2]
             # switch_source() raises _min_epoch before it resets the engine, so checking under the engine's
             # lock guarantees that a frame from the old source is never counted after the reset.
-            with self.engine.lock, self.metrics.measure("analytics"):
+            with self.engine.lock:
                 if packet.epoch < self._min_epoch:
                     continue
-                events = self.engine.update(
-                    item.tracks, packet.timestamp_ns, width, height, config.analytics, packet.epoch
-                )
-                self._publish_events(events, packet.timestamp_ns)
-            if self.frames.subscriber_count:  # rendering is skipped entirely when nobody is watching
-                self._render(item, config)
+                wall = time.time() - (time.monotonic_ns() - packet.timestamp_ns) / NS_PER_S
+                with self.metrics.measure("analytics"):
+                    events = self.engine.update(
+                        item.tracks, packet.timestamp_ns, width, height, config.analytics, packet.epoch, wall
+                    )
+                with self.metrics.measure("strip"):
+                    self.strips.sync(self.engine.geometry.lines, width, height)
+                    self._publish_events(events, packet.timestamp_ns)
+                    self.strips.append(packet.frame, item.tracks, packet.timestamp_ns, packet.epoch)
+            self.strip_ticks.publish(packet.frame_id)
+            self._publish_views(item, config, wall)
             self.metrics.record("end_to_end", (time.monotonic_ns() - packet.timestamp_ns) / 1e6)
             self.metrics.frame_done()
             self._save_telemetry(config)
 
-    def _render(self, item: _TrackedFrame, config: AppConfig) -> None:
+    def _publish_views(self, item: _TrackedFrame, config: AppConfig, wall: float) -> None:
+        """Everything here is for viewers, so each part is skipped when nobody is subscribed to it."""
+        packet = item.packet
+        encode_ns = 0
+        if self.live.subscriber_count:  # must come before the annotator, which draws on the frame
+            started = time.perf_counter_ns()
+            header = live_header(packet, item.tracks, self.engine, config.analytics.alerts, wall)
+            jpeg = encode_jpeg(packet.frame, config.stream.jpeg_quality, config.stream.max_width)
+            self.live.publish(pack(header, jpeg))
+            encode_ns += time.perf_counter_ns() - started
+        if self.heatmaps.subscriber_count:
+            self._publish_heatmap(packet.timestamp_ns)
+        if self.frames.subscriber_count:
+            self._annotate(item, config)
+            started = time.perf_counter_ns()
+            jpeg = encode_jpeg(packet.frame, config.stream.jpeg_quality, config.stream.max_width)
+            encode_ns += time.perf_counter_ns() - started
+            self.frames.publish(jpeg)
+        if encode_ns:
+            self.metrics.record("encode", encode_ns / 1e6)
+
+    def _publish_heatmap(self, timestamp_ns: int) -> None:
+        if timestamp_ns - self._last_heatmap_ns < _HEATMAP_INTERVAL_NS:
+            return
+        self._last_heatmap_ns = timestamp_ns
+        with self.engine.lock:
+            level = self.engine.heatmap.level()
+        if level is not None:
+            rows, cols = level.shape
+            header = {"t": round(timestamp_ns / 1e6, 1), "cols": cols, "rows": rows}
+            self.heatmaps.publish(pack(header, (level * 255).astype(np.uint8).tobytes()))
+
+    def _annotate(self, item: _TrackedFrame, config: AppConfig) -> None:
         packet = item.packet
         engine = self.engine
         with self.metrics.measure("render"):
@@ -245,16 +291,15 @@ class PipelineRunner:
                     hud,
                     alerting,
                 )
-        with self.metrics.measure("encode"):
-            jpeg = encode_jpeg(packet.frame, config.stream.jpeg_quality, config.stream.max_width)
-        self.frames.publish(jpeg)
 
     def _publish_events(self, events: FrameEvents, timestamp_ns: int) -> None:
         for crossing in events.crossings:
             self.database.add_crossing(crossing)
+            event_id = next(self._event_ids)
+            self.strips.mark(crossing, event_id)
             self._recent.append(
                 {
-                    "id": next(self._event_ids),
+                    "id": event_id,
                     "type": "crossing",
                     "wall_time": crossing.wall_time,
                     "source_name": crossing.line_name,
@@ -336,8 +381,9 @@ class PipelineRunner:
         logger.info("Switched source to %s", mask_credentials(uri))
 
     def reset(self) -> None:
-        """Clear counters, dwell timers, heatmap, trails and latency windows. Stored history is kept."""
+        """Clear counters, dwell timers, heatmap, trails, strips and latency windows, but not the history."""
         self.engine.reset()
+        self.strips.clear()
         self.metrics.clear()
         self._recent.clear()
         self._alerting.clear()
@@ -395,5 +441,5 @@ class PipelineRunner:
             lines=[s.to_dict() for s in snapshot.lines],
             zones=[s.to_dict() for s in snapshot.zones],
             recent_events=list(self._recent)[-20:],
-            viewers=self.frames.subscriber_count,
+            viewers=self.frames.subscriber_count + self.live.subscriber_count,
         )

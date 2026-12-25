@@ -10,6 +10,7 @@ from numpy.typing import NDArray
 
 from visionflow.types import NS_PER_S, Frame
 
+_SCALE_TAU_S = 0.3
 _COLORMAPS = {"TURBO": cv2.COLORMAP_TURBO, "INFERNO": cv2.COLORMAP_INFERNO}
 
 
@@ -70,24 +71,32 @@ class MotionHeatmap:
             self._grid[y0:y1, x0:x1] += (weight * dt) * self._kernel[
                 y0 - gy + r : y1 - gy + r, x0 - gx + r : x1 - gx + r
             ]
+        # Follow the peak smoothly, so one new hotspot does not dim the whole map at once.
+        peak = float(self._grid.max())
+        eased = self._scale + (peak - self._scale) * dt / (dt + _SCALE_TAU_S)
+        self._scale = peak if self._scale == 0 else max(peak * 0.5, eased)
+
+    def level(self) -> NDArray[np.float32] | None:
+        """The map scaled to 0..1, or None while it is empty."""
+        if self._grid is None or self._scale < 1e-4:
+            return None
+        # The square root lifts faint paths.
+        return np.asarray(np.sqrt(np.clip(self._grid / self._scale, 0.0, 1.0)), dtype=np.float32)
 
     def overlay(self, frame: Frame, opacity: float, colormap: str = "TURBO") -> None:
         """Blend the map into ``frame`` in place. Empty areas stay untouched."""
-        if self._grid is None or opacity <= 0:
+        level: NDArray[np.float32] | None = self.level()
+        if level is None or opacity <= 0:
             return
-        peak = float(self._grid.max())
-        if peak < 1e-4:
-            return
-        # Follow the peak smoothly, so one new hotspot does not dim the whole map at once.
-        self._scale = peak if self._scale == 0 else max(peak * 0.5, self._scale + 0.1 * (peak - self._scale))
-        level = np.sqrt(np.clip(self._grid / self._scale, 0.0, 1.0))  # sqrt lifts faint paths
         height, width = frame.shape[:2]
 
         # Work at half resolution: the field is smooth, and this is several times cheaper.
         half = (max(1, width // 2), max(1, height // 2))
-        level = cv2.resize(level, half, interpolation=cv2.INTER_LINEAR)
+        level = np.asarray(cv2.resize(level, half, interpolation=cv2.INTER_LINEAR), dtype=np.float32)
         color = cv2.applyColorMap((level * 255).astype(np.uint8), _COLORMAPS[colormap])
         alpha = np.clip(level * 1.6 - 0.12, 0.0, 1.0).astype(np.float32) * np.float32(opacity)
         color = cv2.resize(color, (width, height), interpolation=cv2.INTER_LINEAR)
-        alpha = cv2.resize(alpha, (width, height), interpolation=cv2.INTER_LINEAR)
+        alpha = np.asarray(
+            cv2.resize(alpha, (width, height), interpolation=cv2.INTER_LINEAR), dtype=np.float32
+        )
         cv2.blendLinear(color, frame, alpha, 1.0 - alpha, frame)
