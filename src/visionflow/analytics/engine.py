@@ -51,6 +51,10 @@ class AnalyticsSnapshot:
     unique_by_class: dict[str, int]
 
 
+def _occupancy_limit(zone: ZoneConfig, rules: AlertConfig) -> int:
+    return rules.occupancy_threshold if zone.max_occupancy is None else zone.max_occupancy
+
+
 class AnalyticsEngine:
     """Owned by the analytics thread; CRUD, reset and snapshot calls may come from any thread."""
 
@@ -58,6 +62,7 @@ class AnalyticsEngine:
         geometry = geometry or GeometryConfig()
         self._lock = threading.RLock()
         self._geometry = geometry
+        self.geometry_revision = 1
         self._lines = LineCounter(geometry.lines, config.stale_track_s)
         self._zones = ZoneMonitor(geometry.zones)
         self.heatmap = MotionHeatmap(config.heatmap.grid_width, config.heatmap.sigma)
@@ -139,7 +144,7 @@ class AnalyticsEngine:
         alerts: list[AlertEvent] = []
         cooldown_ns = int(rules.cooldown_s * NS_PER_S)
         for zone in self._zones.zones:
-            limit = rules.occupancy_threshold if zone.max_occupancy is None else zone.max_occupancy
+            limit = _occupancy_limit(zone, rules)
             occupancy = self._zones.occupancy(zone.id)
             if occupancy <= limit:
                 self._occupancy_armed[zone.id] = True
@@ -200,9 +205,32 @@ class AnalyticsEngine:
     def trails(self) -> dict[int, Trail]:
         return self._trails
 
+    def line_stats(self) -> list[LineStats]:
+        with self._lock:
+            return self._lines.stats()
+
+    def dwells(self) -> dict[int, dict[str, float]]:
+        """Track id -> zone id -> seconds spent there so far, for every object inside a zone."""
+        with self._lock:
+            result: dict[int, dict[str, float]] = {}
+            for zone in self._zones.zones:
+                for visit in self._zones.visits(zone.id):
+                    result.setdefault(visit.track_id, {})[zone.id] = visit.dwell_s
+            return result
+
+    def zone_loads(self, rules: AlertConfig) -> dict[str, tuple[int, bool]]:
+        """Zone id -> (objects inside, whether that is over the zone's limit)."""
+        with self._lock:
+            loads = {}
+            for zone in self._zones.zones:
+                occupancy = self._zones.occupancy(zone.id)
+                loads[zone.id] = (occupancy, occupancy > _occupancy_limit(zone, rules))
+            return loads
+
     def set_geometry(self, geometry: GeometryConfig) -> None:
         with self._lock:
             self._geometry = geometry
+            self.geometry_revision += 1
             self._lines.set_lines(geometry.lines)
             self._zones.set_zones(geometry.zones)
             ids = {z.id for z in geometry.zones}

@@ -30,9 +30,9 @@ def render(config: AppConfig, seconds: float, lead_in: float, gif_fps: float) ->
             break
         frame = downscale(frame, config.source.max_width).copy()
         t = i / fps
-        annotated = processor.process(frame, int(t * NS_PER_S)).frame
+        processor.annotate(frame, processor.process(frame, int(t * NS_PER_S)).tracks)
         if t + 1e-6 >= due:
-            frames.append(annotated)
+            frames.append(frame)
             due += 1 / gif_fps
     source.close()
     return frames

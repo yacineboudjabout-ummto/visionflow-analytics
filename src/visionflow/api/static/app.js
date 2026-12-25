@@ -1,87 +1,23 @@
 // VisionFlow dashboard. Plain ES module: no build step and no third-party code.
 // Names come from users, so they only ever reach the page through textContent.
 
-const $ = (id) => document.getElementById(id);
-const el = (tag, props = {}, ...children) => {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-};
+import { Channel } from './js/channel.js';
+import { $, api, el, toast } from './js/dom.js';
+import { Heatmap } from './js/heatmap.js';
+import { Overlay } from './js/overlay.js';
+import { Player } from './js/player.js';
+import { classes, followGeometry, forgetGeometry, geometry, select, selection, setView, view } from './js/store.js';
+import { Strip } from './js/strip.js';
 
-// Fixed assignment, matching rendering/annotator.py. Order validated for colour-blind separation.
-const CLASS_COLORS = {
-  person: '#08a8d6', car: '#d98606', motorcycle: '#8b5cf6',
-  bicycle: '#65a33d', bus: '#ec4899', truck: '#4f7af0',
-};
 const CYAN = '#22d3ee', EMERALD = '#34d399', AMBER = '#fbbf24', MUTED = '#94a0b3', GRID = '#1f2937';
 const WINDOW_MS = 60_000;
 
 // ---------------------------------------------------------------- helpers
 
-let toastTimer;
-function toast(message, info = false) {
-  const node = $('toast');
-  node.textContent = message;
-  node.classList.toggle('info', info);
-  node.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { node.hidden = true; }, info ? 2500 : 6000);
-}
-
-async function api(method, path, body) {
-  let response;
-  try {
-    response = await fetch(path, {
-      method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  } catch {
-    throw new Error('The server is not reachable.');
-  }
-  if (response.status === 204) return null;
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${response.status})`);
-  }
-  return data;
-}
-
 function duration(seconds) {
   const s = Math.floor(seconds);
   const pad = (n) => String(n).padStart(2, '0');
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
-}
-
-/** A WebSocket that reconnects with backoff, and disconnects while `paused()` is true. */
-class Channel {
-  constructor(path, { binary = false, onMessage, onState = () => {}, paused = () => false }) {
-    Object.assign(this, { path, binary, onMessage, onState, paused, delay: 500 });
-    this.open();
-  }
-  open() {
-    clearTimeout(this.timer);
-    if (this.socket || this.paused()) return;
-    const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-    const socket = new WebSocket(`${scheme}://${location.host}${this.path}`);
-    if (this.binary) socket.binaryType = 'blob';
-    socket.onopen = () => { this.delay = 500; this.onState(true); };
-    socket.onmessage = (event) => this.onMessage(event.data);
-    socket.onclose = () => {
-      if (this.socket !== socket) return;
-      this.socket = null;
-      this.onState(false);
-      if (!this.paused()) {
-        this.timer = setTimeout(() => this.open(), this.delay);
-        this.delay = Math.min(this.delay * 2, 8000);
-      }
-    };
-    this.socket = socket;
-  }
-  sync() {
-    if (this.paused()) this.socket?.close();
-    else this.open();
-  }
 }
 
 // ---------------------------------------------------------------- rolling chart
@@ -209,40 +145,38 @@ const latencyChart = new RollingChart($('chart-latency'), [
 
 // ---------------------------------------------------------------- video
 
-const video = $('video'), draft = $('draft'), stage = $('stage'), stageMessage = $('stage-message');
-const videoCtx = video.getContext('2d', { alpha: false });
-let decoding = false, nextBlob = null, hasFrame = false;
-
-async function showFrame(blob) {
-  nextBlob = blob; // while one frame decodes, only the newest waiting one is kept
-  if (decoding) return;
-  decoding = true;
-  while (nextBlob) {
-    const current = nextBlob;
-    nextBlob = null;
-    try {
-      const bitmap = await createImageBitmap(current);
-      if (video.width !== bitmap.width || video.height !== bitmap.height) {
-        video.width = bitmap.width;
-        video.height = bitmap.height;
-        stage.style.aspectRatio = `${bitmap.width} / ${bitmap.height}`;
-      }
-      videoCtx.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      hasFrame = true;
-    } catch { /* a damaged frame is simply replaced by the next one */ }
-  }
-  decoding = false;
-}
-
-const videoChannel = new Channel('/ws/video', {
-  binary: true,
-  onMessage: showFrame,
-  paused: () => document.hidden, // the server skips rendering when nobody is watching
+const draft = $('draft'), stage = $('stage'), stageMessage = $('stage-message');
+let hasFrame = false;
+const heatmap = new Heatmap();
+const overlay = new Overlay($('overlay'), heatmap);
+const strip = new Strip($('strip'), { onScroll: (live) => { $('strip-live').hidden = live; } });
+new Player($('video'), {
+  onFrame: (header) => {
+    hasFrame = true;
+    followGeometry(header.geometry);
+    strip.setClock(header);
+    overlay.show(header);
+  },
 });
-document.addEventListener('visibilitychange', () => {
-  videoChannel.sync();
-  if (!document.hidden) loadConfig().catch(() => {});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadConfig().catch(() => {}); });
+
+$('strip-live').onclick = () => strip.backToLive();
+$('strip-line').onchange = (event) => setView({ stripLine: event.target.value });
+function chooseStrip() {
+  const { lines } = geometry.value, picker = $('strip-line');
+  const chosen = lines.find((line) => line.id === view.value.stripLine) ?? lines[0];
+  picker.replaceChildren(...lines.map((line) => el('option', { value: line.id, textContent: line.name })));
+  picker.disabled = !lines.length;
+  if (chosen) picker.value = chosen.id;
+  if ((chosen?.id ?? null) !== strip.line || !strip.channel) strip.show(chosen?.id ?? null);
+}
+geometry.on(chooseStrip);
+view.on(chooseStrip);
+selection.on((item) => {
+  if (item?.kind === 'line') setView({ stripLine: item.id });
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !drawing.mode) select(null);
 });
 
 // ---------------------------------------------------------------- telemetry
@@ -331,10 +265,12 @@ new Channel('/ws/metrics', {
     if (open) {
       // Event ids restart with the server, so start the feed afresh.
       lastEventId = 0;
+      forgetGeometry();
       $('feed').replaceChildren();
       Promise.all([refreshHealth(), loadConfig()]).catch((error) => toast(error.message));
     } else {
       hasFrame = false;
+      overlay.clear();
       setStatus('bad', 'Disconnected');
       showStageMessage('Connection lost. Reconnecting…');
     }
@@ -345,7 +281,7 @@ setInterval(() => { if (connected) refreshHealth().catch(() => {}); }, 3000);
 // ---------------------------------------------------------------- breakdown and tables
 
 const classRows = new Map();
-for (const [name, color] of Object.entries(CLASS_COLORS)) {
+for (const [name, color] of [...classes.values()].map((c) => [c.name, c.color])) {
   const bar = el('div', { className: 'bar' });
   bar.style.background = color;
   const total = el('b'), active = el('span');
@@ -488,19 +424,17 @@ $('feed-filter').onchange = filterFeed;
 const SLIDERS = [
   { key: 'confidence', label: 'Confidence threshold', min: 0.15, max: 0.9, step: 0.05, digits: 2 },
   { key: 'iou', label: 'NMS overlap (IoU)', min: 0.1, max: 0.95, step: 0.05, digits: 2 },
-  { key: 'heatmap_opacity', label: 'Heatmap opacity', min: 0, max: 1, step: 0.05, digits: 2 },
-  { key: 'trail_length', label: 'Trail length', min: 2, max: 120, step: 1, digits: 0, unit: ' frames' },
   { key: 'jpeg_quality', label: 'Stream quality', min: 20, max: 100, step: 5, digits: 0 },
   { key: 'alert_occupancy', label: 'Alert above occupancy', min: 0, max: 30, step: 1, digits: 0 },
   { key: 'alert_dwell_s', label: 'Alert above dwell', min: 1, max: 120, step: 1, digits: 0, unit: ' s' },
 ];
-const OVERLAYS = { boxes: 'Boxes', ids: 'IDs', trails: 'Trails', heatmap: 'Heatmap', lines: 'Lines', zones: 'Zones', hud: 'FPS HUD' };
+const OVERLAYS = { boxes: 'Boxes', labels: 'Labels', trails: 'Trails', heatmap: 'Heatmap', lines: 'Lines', zones: 'Zones' };
 
 let runtime = null, pending = {}, patchTimer;
 const settingViews = [];
 
 function patchConfig(change, delay = 0) {
-  pending = { ...pending, ...change, ...(change.overlays && { overlays: { ...pending.overlays, ...change.overlays } }) };
+  pending = { ...pending, ...change };
   clearTimeout(patchTimer);
   patchTimer = setTimeout(async () => {
     const body = pending;
@@ -532,9 +466,6 @@ for (const spec of SLIDERS) {
   settingViews.push((config) => { input.value = config[spec.key]; show(); });
 }
 
-$('colormap').onchange = (event) => patchConfig({ heatmap_colormap: event.target.value });
-settingViews.push((config) => { $('colormap').value = config.heatmap_colormap; });
-
 function toggleChip(container, label, color, onClick) {
   const button = el('button', { type: 'button' });
   if (color) {
@@ -544,21 +475,20 @@ function toggleChip(container, label, color, onClick) {
   }
   button.append(label);
   button.setAttribute('aria-pressed', 'false');
-  button.onclick = () => runtime && onClick(button.getAttribute('aria-pressed') !== 'true', button);
+  button.onclick = () => onClick(button.getAttribute('aria-pressed') !== 'true', button);
   container.append(button);
   return button;
 }
 
 for (const [key, label] of Object.entries(OVERLAYS)) {
   const button = toggleChip($('overlay-toggles'), label, null, (on) => {
-    button.setAttribute('aria-pressed', on);
-    patchConfig({ overlays: { [key]: on } });
+    setView({ [key]: on });
   });
-  settingViews.push((config) => button.setAttribute('aria-pressed', config.overlays[key]));
+  view.on((choice) => button.setAttribute('aria-pressed', choice[key]));
 }
 
 const classButtons = {};
-for (const [name, color] of Object.entries(CLASS_COLORS)) {
+for (const [name, color] of [...classes.values()].map((c) => [c.name, c.color])) {
   classButtons[name] = toggleChip($('class-toggles'), name, color, (on, button) => {
     button.setAttribute('aria-pressed', on);
     const classes = Object.keys(classButtons).filter((c) => classButtons[c].getAttribute('aria-pressed') === 'true');
@@ -609,6 +539,9 @@ $('source-form').onsubmit = async (event) => {
 function clearHistory() {
   feed.replaceChildren();
   filterFeed();
+  overlay.clear();
+  heatmap.clear();
+  select(null);
   fpsChart.clear();
   latencyChart.clear();
   for (const row of zoneRows.values()) row.chart.clear();
@@ -632,6 +565,7 @@ function startDrawing(mode) {
   if (drawing.mode === mode) { stopDrawing(); return; }
   Object.assign(drawing, { mode, points: [], cursor: null, done: false });
   stage.classList.add('drawing');
+  overlay.enabled = false;
   $('draw-line').setAttribute('aria-pressed', mode === 'line');
   $('draw-zone').setAttribute('aria-pressed', mode === 'zone');
   drawForm.hidden = true;
@@ -642,6 +576,7 @@ function startDrawing(mode) {
 function stopDrawing() {
   Object.assign(drawing, { mode: null, points: [], cursor: null, done: false });
   stage.classList.remove('drawing');
+  overlay.enabled = true;
   $('draw-line').setAttribute('aria-pressed', 'false');
   $('draw-zone').setAttribute('aria-pressed', 'false');
   drawForm.hidden = true;

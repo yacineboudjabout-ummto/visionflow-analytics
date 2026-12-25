@@ -4,6 +4,8 @@ Two modes per backend, each in a fresh process so memory and thread pools do not
 
 * throughput: every frame goes through all stages one after another, as fast as possible;
 * live: the real threaded pipeline follows a 30 FPS source, giving capture-to-JPEG latency and drops.
+
+Both follow the dashboard's path: a clean JPEG plus its data. The annotated /ws/video stream is not included.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ from visionflow.types import NS_PER_S
 
 START, END = "<!-- benchmarks:start -->", "<!-- benchmarks:end -->"
 MAX_OTHER_CPU = 12.0  # percent of the whole machine; above this a measurement is not trustworthy
-STAGES = ("detect", "track", "analytics", "render", "encode")
+STAGES = ("detect", "track", "analytics", "strip", "encode")
 
 
 class ResourceSampler:
@@ -119,7 +121,7 @@ def run_live(config: AppConfig, seconds: float) -> dict[str, Any]:
             update={"storage": config.storage.model_copy(update={"path": f"{tmp}/benchmark.db"})}
         )
         runner = PipelineRunner(ConfigStore(config))
-        with runner.frames.subscribe():  # one viewer, so frames are rendered and encoded
+        with runner.live.subscribe(), runner.strip_ticks.subscribe():  # one dashboard viewer
             runner.start()
             deadline = time.monotonic() + 120
             while runner.metrics.frames_processed < 30:

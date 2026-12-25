@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -11,7 +12,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from conftest import BlobDetector
+from conftest import REPO, BlobDetector
+from visionflow.api import app as app_module
 from visionflow.api.app import create_app
 from visionflow.config import AppConfig, ConfigStore
 from visionflow.detection.base import DetectorError
@@ -211,6 +213,40 @@ def test_dashboard_is_served_without_external_assets(client: TestClient) -> None
         asset = client.get(path)
         assert asset.status_code == 200
         assert "https://" not in asset.text
+
+
+STATIC = Path(app_module.__file__).parent / "static"
+ASSETS = sorted(p.relative_to(STATIC).as_posix() for p in STATIC.rglob("*") if p.is_file())
+EXTERNAL = re.compile(
+    r"""(?:src|href)=["'](?:https?:)?//|url\(["']?(?:https?:)?//|["'`](?:https?|wss?)://[^$]"""
+)
+
+
+@pytest.mark.parametrize("name", ASSETS)
+def test_every_asset_is_served_and_stays_local(client: TestClient, name: str) -> None:
+    asset = client.get(f"/static/{name}")
+    assert asset.status_code == 200
+    if name.endswith((".js", ".css", ".html")):
+        # An XML namespace looks like an address, but nothing is fetched from it.
+        assert not EXTERNAL.search(asset.text.replace("xmlns='http://www.w3.org/2000/svg'", ""))
+        base = (STATIC / name).parent
+        linked = re.findall(r"""(?:from |import\()['"]([^'"]+)['"]|url\("([^"]+)"\)""", asset.text)
+        for target in (a or b for a, b in linked):
+            assert (base / target).is_file(), f"{name} refers to {target}"
+    if name.endswith(".js"):
+        assert "javascript" in asset.headers["content-type"]  # browsers refuse modules otherwise
+
+
+def test_every_asset_is_packaged() -> None:
+    """The Docker image installs the package, so a missing pattern would ship a broken page."""
+    patterns = re.search(r'"visionflow.api" = (\[.*\])', (REPO / "pyproject.toml").read_text())
+    assert patterns
+    packaged = {
+        p for pattern in json.loads(patterns[1]) for p in (STATIC.parent).glob(pattern) if p.is_file()
+    }
+    assert packaged == {STATIC / name for name in ASSETS}
+    assert any(name.startswith("fonts/") for name in ASSETS)
+    assert any(name.startswith("js/") for name in ASSETS)
 
 
 def test_model_failure_is_reported_instead_of_crashing(make_client: Callable[..., TestClient]) -> None:

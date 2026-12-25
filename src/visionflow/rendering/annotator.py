@@ -11,19 +11,12 @@ import numpy as np
 from visionflow.analytics.engine import Trail
 from visionflow.analytics.geometry import polygon_contour
 from visionflow.config import GeometryConfig, OverlayConfig
+from visionflow.palette import CLASS_STYLES
 from visionflow.types import Frame, LineStats, Track, ZoneStats
 
 Color = tuple[int, int, int]  # BGR
 
-#: Matches the dashboard's class colours (static/app.js).
-CLASS_COLORS: dict[str, Color] = {
-    "person": (0xD6, 0xA8, 0x08),
-    "bicycle": (0x3D, 0xA3, 0x65),
-    "car": (0x06, 0x86, 0xD9),
-    "motorcycle": (0xF6, 0x5C, 0x8B),
-    "bus": (0x99, 0x48, 0xEC),
-    "truck": (0xF0, 0x7A, 0x4F),
-}
+CLASS_COLORS: dict[str, Color] = {style.name: style.bgr for style in CLASS_STYLES}
 _DEFAULT_COLOR: Color = (200, 200, 200)
 _LINE_COLOR: Color = (0xEE, 0xD3, 0x22)
 _ZONE_COLOR: Color = (0x99, 0xD3, 0x34)
